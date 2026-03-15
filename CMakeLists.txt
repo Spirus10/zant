@@ -10,17 +10,37 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+add_library(coff_loader_core
+    loader/coff_loader.cpp
+)
+
 add_executable(coff_loader
     coff_loader.cpp
 )
 
-target_compile_definitions(coff_loader PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_executable(coff_runtime
+    main.cpp
+    runtime/config.cpp
+    runtime/protocol.cpp
+    runtime/transport.cpp
+    runtime/tasks.cpp
+    runtime/runtime.cpp
+)
 
-if(MSVC)
-    target_compile_options(coff_loader PRIVATE /W4 /EHsc /permissive-)
-else()
-    target_compile_options(coff_loader PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+target_compile_definitions(coff_loader_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(coff_loader PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(coff_runtime PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+target_link_libraries(coff_loader PRIVATE coff_loader_core)
+target_link_libraries(coff_runtime PRIVATE coff_loader_core winhttp crypt32 rpcrt4)
+
+foreach(target coff_loader_core coff_loader coff_runtime)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /EHsc /permissive-)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
 
 function(add_coff_fixture name source expected_stdout)
     set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
@@ -58,7 +78,7 @@ function(add_coff_payload name source)
     add_custom_command(
         OUTPUT "${output_obj}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${output_dir}"
-        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /Fo${output_obj_native} "${source_native}"
+        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /DMALICE_RUNTIME_OUTPUT=1 /Fo${output_obj_native} "${source_native}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
         VERBATIM
     )

@@ -1,6 +1,10 @@
 #include <windows.h>
 #include <lmcons.h>
 
+#if defined(MALICE_RUNTIME_OUTPUT)
+__declspec(dllimport) void zant_set_output(const char* text);
+#endif
+
 int main(void) {
     char hostname[MAX_COMPUTERNAME_LENGTH + 1] = {0};
     DWORD hostname_len = MAX_COMPUTERNAME_LENGTH + 1;
@@ -23,5 +27,15 @@ int main(void) {
         return 40;
     }
 
+#if defined(MALICE_RUNTIME_OUTPUT)
+    char result[(MAX_COMPUTERNAME_LENGTH + 1) + 1 + (UNLEN + 1)] = {0};
+    if (wsprintfA(result, "%s\\%s", hostname, username) <= 0) {
+        return 50;
+    }
+
+    zant_set_output(result);
+    return 0;
+#else
     return 91;
+#endif
 }
