@@ -51,7 +51,7 @@ function(add_coff_fixture name source expected_stdout)
     add_custom_command(
         OUTPUT "${output_obj}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${output_dir}"
-        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /Fo${output_obj_native} "${source_native}"
+        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /Gs2147483647 /guard:cf- /sdl- /Zl /Fo${output_obj_native} "${source_native}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
         VERBATIM
     )
@@ -78,7 +78,7 @@ function(add_coff_payload name source)
     add_custom_command(
         OUTPUT "${output_obj}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${output_dir}"
-        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /DMALICE_RUNTIME_OUTPUT=1 /Fo${output_obj_native} "${source_native}"
+        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /Gs2147483647 /guard:cf- /sdl- /Zl /DMALICE_RUNTIME_OUTPUT=1 /Fo${output_obj_native} "${source_native}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
         VERBATIM
     )
