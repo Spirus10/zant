@@ -21,6 +21,8 @@ namespace {
 constexpr std::size_t kPageSize = 0x1000;
 thread_local std::string* g_active_output_buffer = nullptr;
 
+extern "C" void zant_noop_chkstk() {}
+
 std::size_t align_up(std::size_t value, std::size_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
@@ -55,6 +57,21 @@ std::string normalize_external_name(std::string name) {
     }
 
     return name;
+}
+
+void* resolve_special_symbol(const std::string& symbol_name, std::uint8_t* image_base) {
+    if (symbol_name == "__ImageBase" || symbol_name == "_ImageBase") {
+        return image_base;
+    }
+
+    if (symbol_name == "__chkstk" ||
+        symbol_name == "_chkstk" ||
+        symbol_name == "__chkstk_ms" ||
+        symbol_name == "_chkstk_ms") {
+        return reinterpret_cast<void*>(&zant_noop_chkstk);
+    }
+
+    return nullptr;
 }
 
 DWORD section_protection(const IMAGE_SECTION_HEADER& section) {
@@ -280,7 +297,17 @@ private:
             cursor += align_up(section.mapped_size, kPageSize);
         }
 
-        image_size_ = cursor == 0 ? kPageSize : cursor;
+        if (cursor == 0) {
+            cursor = kPageSize;
+        }
+
+#if defined(_M_X64)
+        import_thunk_offset_ = align_up(cursor, kPageSize);
+        import_thunk_capacity_ = kPageSize;
+        cursor = import_thunk_offset_ + import_thunk_capacity_;
+#endif
+
+        image_size_ = cursor;
         image_base_ = static_cast<std::uint8_t*>(
             VirtualAlloc(nullptr, image_size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         if (image_base_ == nullptr) {
@@ -321,8 +348,28 @@ private:
     }
 
     void* resolve_import(const std::string& symbol_name) {
+        if (void* special = resolve_special_symbol(symbol_name, image_base_); special != nullptr) {
+            return special;
+        }
+
         const bool wants_iat_slot = symbol_name.rfind("__imp_", 0) == 0;
         const auto canonical_name = normalize_external_name(symbol_name);
+
+        if (void* special = resolve_special_symbol(canonical_name, image_base_); special != nullptr) {
+            if (wants_iat_slot) {
+                const auto it = import_address_slots_.find(canonical_name);
+                if (it != import_address_slots_.end()) {
+                    return it->second.get();
+                }
+
+                auto slot = std::make_unique<void*>(special);
+                auto* resolved = slot.get();
+                import_address_slots_.emplace(canonical_name, std::move(slot));
+                return resolved;
+            }
+
+            return special;
+        }
 
         if (canonical_name.empty()) {
             return nullptr;
@@ -423,7 +470,7 @@ private:
         }
     }
 
-    void apply_relocations() const {
+    void apply_relocations() {
         for (const auto& section : sections_) {
             if (section.header.PointerToRelocations == 0 || section.header.NumberOfRelocations == 0) {
                 continue;
@@ -472,7 +519,7 @@ private:
         const IMAGE_RELOCATION& relocation,
         std::size_t symbol_index,
         std::uint8_t* patch_address,
-        const std::uint8_t* symbol_address) const {
+        const std::uint8_t* symbol_address) {
 #if defined(_M_X64)
         switch (relocation.Type) {
             case IMAGE_REL_AMD64_ADDR64:
@@ -496,10 +543,15 @@ private:
                 const auto bias = relocation.Type - IMAGE_REL_AMD64_REL32;
                 const auto next_instruction = patch_address + sizeof(std::int32_t) + bias;
                 const auto existing = *reinterpret_cast<std::int32_t*>(patch_address);
-                const auto delta =
-                    static_cast<std::int64_t>(symbol_address - next_instruction) + existing;
+                auto resolved_target = symbol_address;
+                auto delta =
+                    static_cast<std::int64_t>(resolved_target - next_instruction) + existing;
                 if (delta < INT32_MIN || delta > INT32_MAX) {
-                    throw std::runtime_error("REL32 relocation is out of range");
+                    resolved_target = get_or_create_rel32_thunk(symbol_index, symbol_address);
+                    delta = static_cast<std::int64_t>(resolved_target - next_instruction) + existing;
+                    if (delta < INT32_MIN || delta > INT32_MAX) {
+                        throw std::runtime_error("REL32 relocation is out of range");
+                    }
                 }
                 *reinterpret_cast<std::int32_t*>(patch_address) = static_cast<std::int32_t>(delta);
                 return;
@@ -607,7 +659,46 @@ private:
                 throw std::runtime_error("VirtualProtect failed");
             }
         }
+
+#if defined(_M_X64)
+        if (import_thunk_capacity_ != 0) {
+            DWORD old_protect = 0;
+            if (!VirtualProtect(image_base_ + import_thunk_offset_,
+                                import_thunk_capacity_,
+                                PAGE_EXECUTE_READ,
+                                &old_protect)) {
+                throw std::runtime_error("VirtualProtect failed for import thunk page");
+            }
+        }
+#endif
     }
+
+#if defined(_M_X64)
+    const std::uint8_t* get_or_create_rel32_thunk(std::size_t symbol_index, const std::uint8_t* target) {
+        const auto& symbol = symbols_[symbol_index];
+        const auto thunk_key = symbol.name;
+        const auto existing = rel32_import_thunks_.find(thunk_key);
+        if (existing != rel32_import_thunks_.end()) {
+            return existing->second;
+        }
+
+        constexpr std::size_t kThunkSize = 12;
+        if (import_thunk_capacity_ == 0 || (import_thunk_used_ + kThunkSize) > import_thunk_capacity_) {
+            throw std::runtime_error("import thunk page exhausted");
+        }
+
+        auto* thunk = image_base_ + import_thunk_offset_ + import_thunk_used_;
+        thunk[0] = 0x48;
+        thunk[1] = 0xB8;
+        *reinterpret_cast<std::uint64_t*>(thunk + 2) = reinterpret_cast<std::uint64_t>(target);
+        thunk[10] = 0xFF;
+        thunk[11] = 0xE0;
+
+        import_thunk_used_ += kThunkSize;
+        rel32_import_thunks_.emplace(thunk_key, thunk);
+        return thunk;
+    }
+#endif
 
     void* find_entry_point(std::string_view requested_entrypoint) const {
         if (!requested_entrypoint.empty()) {
@@ -670,6 +761,12 @@ private:
 
     std::unordered_map<std::pair<std::string, bool>, void*, PairHash> external_cache_;
     std::unordered_map<std::string, std::unique_ptr<void*>> import_address_slots_;
+#if defined(_M_X64)
+    std::unordered_map<std::string, std::uint8_t*> rel32_import_thunks_;
+    std::size_t import_thunk_offset_ = 0;
+    std::size_t import_thunk_capacity_ = 0;
+    std::size_t import_thunk_used_ = 0;
+#endif
     PRUNTIME_FUNCTION unwind_table_ = nullptr;
 };
 
