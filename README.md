@@ -15,6 +15,7 @@ Windows COFF object loader that maps a relocatable `.obj` into memory, resolves 
 - [`tests/fixtures/basic_return.c`](/C:/Users/wammu/source/repos/coff_loader/tests/fixtures/basic_return.c): minimal entry-point fixture
 - [`tests/fixtures/relocation_data.c`](/C:/Users/wammu/source/repos/coff_loader/tests/fixtures/relocation_data.c): relocation coverage fixture
 - [`tests/fixtures/import_kernel32.c`](/C:/Users/wammu/source/repos/coff_loader/tests/fixtures/import_kernel32.c): external import resolution fixture
+- [`tasks/whoami.c`](/C:/Users/wammu/source/repos/coff_loader/tasks/whoami.c): identity-oriented payload source used for the `whoami.obj` artifact
 - [`CMakeLists.txt`](/C:/Users/wammu/source/repos/coff_loader/CMakeLists.txt): build and test definitions
 - [`CMakePresets.json`](/C:/Users/wammu/source/repos/coff_loader/CMakePresets.json): Ninja/MSVC configure, build, and test presets
 - [`scripts/dev.ps1`](/C:/Users/wammu/source/repos/coff_loader/scripts/dev.ps1): helper that locates Build Tools, enters `VsDevCmd`, and runs the configured pipeline
@@ -58,8 +59,15 @@ The current end-to-end tests verify:
 - loading and executing a simple COFF object
 - relocating data references inside the mapped image
 - resolving an imported `kernel32.dll` symbol
+- resolving the Windows identity APIs needed by the `whoami` payload
 
 Each fixture is compiled into a raw `.obj`, then the test harness runs `coff_loader <fixture.obj>` and checks the process output.
+
+The build also emits:
+
+- `out/build/<preset>/payloads/whoami.obj`
+
+That object is intended for teamserver-side task delivery.
 
 ## Notes
 

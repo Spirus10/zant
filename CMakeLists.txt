@@ -43,12 +43,32 @@ function(add_coff_fixture name source expected_stdout)
         COMMAND
             "${CMAKE_COMMAND}"
             -DLOADER=$<TARGET_FILE:coff_loader>
-            -DOBJECT_FILE="${output_obj}"
+            -DOBJECT_FILE=${output_obj}
             -DEXPECTED_STDOUT=${expected_stdout}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunLoaderTest.cmake"
     )
 endfunction()
 
+function(add_coff_payload name source)
+    set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/payloads")
+    set(output_obj "${output_dir}/${name}.obj")
+    file(TO_NATIVE_PATH "${output_obj}" output_obj_native)
+    file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${source}" source_native)
+
+    add_custom_command(
+        OUTPUT "${output_obj}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${output_dir}"
+        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /Fo${output_obj_native} "${source_native}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
+        VERBATIM
+    )
+
+    add_custom_target("payload_${name}_obj" ALL DEPENDS "${output_obj}")
+endfunction()
+
 add_coff_fixture(fixture_basic tests/fixtures/basic_return.c "Entry point returned 1337")
 add_coff_fixture(fixture_relocation tests/fixtures/relocation_data.c "Entry point returned 42")
 add_coff_fixture(fixture_import tests/fixtures/import_kernel32.c "Entry point returned 77")
+add_coff_fixture(fixture_whoami tasks/whoami.c "Entry point returned 91")
+
+add_coff_payload(whoami tasks/whoami.c)

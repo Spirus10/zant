@@ -48,14 +48,41 @@ function Invoke-InVsDevShell {
     }
 }
 
+function Get-BinaryDir {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PresetName
+    )
+
+    switch ($PresetName) {
+        "msvc-debug" { return Join-Path $RepoRoot "out/build/msvc-debug" }
+        "msvc-release" { return Join-Path $RepoRoot "out/build/msvc-release" }
+        default { throw "Unsupported preset: $PresetName" }
+    }
+}
+
+function Ensure-Configured {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PresetName
+    )
+
+    $binaryDir = Get-BinaryDir -PresetName $PresetName
+    if (-not (Test-Path $binaryDir)) {
+        Invoke-InVsDevShell "--preset $PresetName"
+    }
+}
+
 switch ($Action) {
     "configure" {
         Invoke-InVsDevShell "--preset $Preset"
     }
     "build" {
+        Ensure-Configured -PresetName $Preset
         Invoke-InVsDevShell "--build --preset $Preset"
     }
     "test" {
+        Ensure-Configured -PresetName $Preset
         Invoke-InVsDevShell "--build --preset $Preset"
         Invoke-InVsDevShell "--build --preset $Preset --target test"
     }
