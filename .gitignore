@@ -1,3 +1,4 @@
+build-tools/
 out/
 *.exe
 *.obj
@@ -5,4 +6,6 @@ out/
 *.ilk
 !plugin/bin/plugin.exe
 !plugin/artifacts/*.obj
+plugin/bin/*.pdb
+plugin/bin/*.ilk
 plugin-src/target/
