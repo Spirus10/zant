@@ -3,3 +3,6 @@ out/
 *.obj
 *.pdb
 *.ilk
+!plugin/bin/plugin.exe
+!plugin/artifacts/*.obj
+plugin-src/target/

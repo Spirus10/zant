@@ -5,7 +5,7 @@
   "plugin_api_version": 1,
   "runtime": {
     "type": "stdio",
-    "command": ["bin/plugin.cmd"]
+    "command": ["bin/plugin.exe"]
   },
   "manifest_path": "manifest.json",
   "min_core_version": "0.1.0",
