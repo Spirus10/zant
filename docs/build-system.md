@@ -47,6 +47,7 @@ The presets deliberately pin:
 - [`build-tools/ninja-win/ninja.exe`](../build-tools/ninja-win/ninja.exe) as `CMAKE_MAKE_PROGRAM`
 
 [`scripts/dev.ps1`](../scripts/dev.ps1) is the preferred entry point from PowerShell. It locates Visual Studio with [`build-tools/vswhere.exe`](../build-tools/vswhere.exe), enters `VsDevCmd.bat`, and runs the requested CMake stage inside that environment.
+It also builds the Rust plugin worker from [`plugin-src/`](../plugin-src) and stages a release package for operators.
 
 ## Outputs
 
@@ -55,6 +56,16 @@ For each preset, the important build outputs are:
 - `out/build/<preset>/zant.exe`
 - `out/build/<preset>/fixtures/*.obj`
 - `out/build/<preset>/payloads/whoami.obj`
+- `out/release/zant-<version>/`
+- `out/release/zant-<version>.zip`
+
+The release package contains:
+
+- `zant.exe`
+- `plugin/plugin.json`
+- `plugin/manifest.json`
+- `plugin/bin/plugin.exe`
+- `plugin/artifacts/*.obj`
 
 ## Test Strategy
 
@@ -83,6 +94,12 @@ Or run the stages separately:
 .\scripts\dev.ps1 -Action test -Preset msvc-debug
 ```
 
+To generate an operator-facing release package:
+
+```powershell
+.\scripts\dev.ps1 -Action package -Preset msvc-release
+```
+
 If you are already in a Visual Studio developer shell, you can invoke CMake directly:
 
 ```powershell
@@ -96,3 +113,4 @@ If you are already in a Visual Studio developer shell, you can invoke CMake dire
 - The build is intentionally Windows- and MSVC-centric because the loader targets Microsoft COFF objects.
 - The fixture compile rules invoke `cl.exe` directly to produce raw `.obj` files without linker involvement.
 - `scripts/dev.ps1` remains the easiest way to guarantee `cl.exe` is on `PATH` before configure, build, or test.
+- The `package` action also runs `cargo build --release` under `plugin-src/` and copies the worker into `plugin/bin/plugin.exe` inside the staged release bundle.

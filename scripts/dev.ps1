@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("configure", "build", "test", "all")]
+    [ValidateSet("configure", "build", "test", "package", "all")]
     [string]$Action = "all",
 
     [ValidateSet("msvc-debug", "msvc-release")]
@@ -48,6 +48,27 @@ function Invoke-InVsDevShell {
     }
 }
 
+function Invoke-Cargo {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments,
+
+        [Parameter(Mandatory = $true)]
+        [string]$WorkingDirectory
+    )
+
+    Push-Location $WorkingDirectory
+    try {
+        & cargo @Arguments
+        if ($LASTEXITCODE -ne 0) {
+            throw "Cargo command failed with exit code $LASTEXITCODE"
+        }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 function Get-BinaryDir {
     param(
         [Parameter(Mandatory = $true)]
@@ -59,6 +80,57 @@ function Get-BinaryDir {
         "msvc-release" { return Join-Path $RepoRoot "out/build/msvc-release" }
         default { throw "Unsupported preset: $PresetName" }
     }
+}
+
+function Get-ReleaseRoot {
+    return Join-Path $RepoRoot "out/release"
+}
+
+function Get-PluginVersion {
+    $pluginDescriptorPath = Join-Path $RepoRoot "plugin/plugin.json"
+    $pluginDescriptor = Get-Content $pluginDescriptorPath | ConvertFrom-Json
+    return $pluginDescriptor.version
+}
+
+function Publish-ReleasePackage {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PresetName,
+
+        [bool]$SkipNativeBuild = $false
+    )
+
+    Ensure-Configured -PresetName $PresetName
+    if (-not $SkipNativeBuild) {
+        Invoke-InVsDevShell "--build --preset $PresetName"
+    }
+
+    $workerProjectRoot = Join-Path $RepoRoot "plugin-src"
+    Invoke-Cargo -Arguments @("build", "--release") -WorkingDirectory $workerProjectRoot
+
+    $binaryDir = Get-BinaryDir -PresetName $PresetName
+    $pluginVersion = Get-PluginVersion
+    $releaseRoot = Get-ReleaseRoot
+    $releaseName = "zant-$pluginVersion"
+    $stagingRoot = Join-Path $releaseRoot $releaseName
+    $pluginStagingRoot = Join-Path $stagingRoot "plugin"
+    $archivePath = Join-Path $releaseRoot "$releaseName.zip"
+
+    Remove-Item -Recurse -Force $stagingRoot -ErrorAction SilentlyContinue
+    Remove-Item -Force $archivePath -ErrorAction SilentlyContinue
+
+    New-Item -ItemType Directory -Force -Path $pluginStagingRoot | Out-Null
+
+    Copy-Item -Recurse -Force (Join-Path $RepoRoot "plugin/*") $pluginStagingRoot
+    Copy-Item -Force (Join-Path $binaryDir "zant.exe") (Join-Path $stagingRoot "zant.exe")
+    Copy-Item -Force `
+        (Join-Path $workerProjectRoot "target/release/malice-zant-plugin.exe") `
+        (Join-Path $pluginStagingRoot "bin/plugin.exe")
+
+    Compress-Archive -Path (Join-Path $stagingRoot "*") -DestinationPath $archivePath
+
+    Write-Host "Release package staged at: $stagingRoot"
+    Write-Host "Release archive written to: $archivePath"
 }
 
 function Ensure-Configured {
@@ -87,9 +159,13 @@ switch ($Action) {
         Invoke-InVsDevShell "--build --preset $Preset"
         Invoke-InVsDevShell "--build --preset $Preset --target test"
     }
+    "package" {
+        Publish-ReleasePackage -PresetName $Preset
+    }
     "all" {
         Invoke-InVsDevShell "--preset $Preset"
         Invoke-InVsDevShell "--build --preset $Preset"
         Invoke-InVsDevShell "--build --preset $Preset --target test"
+        Publish-ReleasePackage -PresetName $Preset -SkipNativeBuild $true
     }
 }

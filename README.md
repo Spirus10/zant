@@ -53,6 +53,12 @@ Release build:
 .\scripts\dev.ps1 -Action all -Preset msvc-release
 ```
 
+Operator release package:
+
+```powershell
+.\scripts\dev.ps1 -Action package -Preset msvc-release
+```
+
 ## Direct CMake Usage
 
 If you are already inside a Visual Studio developer shell, you can use the presets directly:
@@ -67,6 +73,16 @@ The main build output is:
 
 - `out/build/<preset>/zant.exe`
 - `out/build/<preset>/payloads/whoami.obj`
+- `out/release/zant-<version>/`
+- `out/release/zant-<version>.zip`
+
+The release package contains only the operational artifacts:
+
+- `zant.exe`
+- `plugin/plugin.json`
+- `plugin/manifest.json`
+- `plugin/bin/plugin.exe`
+- `plugin/artifacts/*.obj`
 
 ## Test Coverage
 
