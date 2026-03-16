@@ -40,6 +40,31 @@ static BOOL append_u32(char* buf, size_t cap, size_t* used, DWORD value) {
     return TRUE;
 }
 
+static void parse_application_name(const char* cmdline, char* app, size_t app_cap) {
+    size_t i = 0;
+    size_t out = 0;
+    if (app_cap == 0) return;
+    app[0] = '\0';
+
+    while (cmdline[i] == ' ' || cmdline[i] == '\t') i += 1;
+
+    if (cmdline[i] == '"') {
+        i += 1;
+        while (cmdline[i] != '\0' && cmdline[i] != '"' && out + 1 < app_cap) {
+            app[out++] = cmdline[i++];
+        }
+    } else {
+        while (cmdline[i] != '\0' &&
+               cmdline[i] != ' ' &&
+               cmdline[i] != '\t' &&
+               out + 1 < app_cap) {
+            app[out++] = cmdline[i++];
+        }
+    }
+
+    app[out] = '\0';
+}
+
 /* ---- entry -------------------------------------------------------------- */
 
 __declspec(dllexport) int go(void) {
@@ -50,10 +75,12 @@ __declspec(dllexport) int go(void) {
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     char cmdline_buf[1024];
+    char app_name[512];
+    char resolved_app[MAX_PATH];
     char* output;
     size_t used = 0;
     const size_t cap = 131072;
-    DWORD bytes_read, exit_code;
+    DWORD bytes_read, exit_code, resolved_len;
     DWORD i;
 
     output = (char*)LocalAlloc(LPTR, cap);
@@ -94,7 +121,22 @@ __declspec(dllexport) int go(void) {
 
     for (i = 0; i < sizeof(pi); ++i) ((BYTE*)&pi)[i] = 0;
 
-    if (!CreateProcessA(NULL, cmdline_buf, NULL, NULL, TRUE,
+    parse_application_name(cmdline_buf, app_name, sizeof(app_name));
+    resolved_len = 0;
+    if (app_name[0] != '\0') {
+        resolved_len = SearchPathA(NULL,
+                                   app_name,
+                                   NULL,
+                                   sizeof(resolved_app),
+                                   resolved_app,
+                                   NULL);
+    }
+
+    if (!CreateProcessA(resolved_len > 0 ? resolved_app : NULL,
+                        cmdline_buf,
+                        NULL,
+                        NULL,
+                        TRUE,
                         CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
         CloseHandle(hReadPipe);
         CloseHandle(hWritePipe);
