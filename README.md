@@ -1,24 +1,35 @@
-# coff_loader
+# zant
 
-Windows COFF object loader that maps a relocatable `.obj` into memory, resolves symbols, applies relocations, sets section protections, and executes an entry symbol.
+Windows COFF loader and implant runtime bundled into a single `zant.exe`.
+
+## Commands
+
+```powershell
+zant load <path-to-obj> [entrypoint]
+zant run [--url URL] [--heartbeat-seconds N] [--poll-seconds N] [--timeout-seconds N] [--clientid-path PATH] [--once]
+```
+
+`zant <path-to-obj> [entrypoint]` also works as a compatibility shortcut for `zant load`.
 
 ## Prerequisites
 
 - Visual Studio Build Tools with the MSVC C/C++ toolset installed
 - CMake installed at `C:\Program Files\CMake\bin\cmake.exe`
-- `vswhere.exe` in [`build-tools\vswhere.exe`](/C:/Users/wammu/source/repos/coff_loader/build-tools/vswhere.exe)
-- `ninja.exe` in [`build-tools\ninja-win\ninja.exe`](/C:/Users/wammu/source/repos/coff_loader/build-tools/ninja-win/ninja.exe)
+- `vswhere.exe` in [`build-tools/vswhere.exe`](build-tools/vswhere.exe)
+- `ninja.exe` in [`build-tools/ninja-win/ninja.exe`](build-tools/ninja-win/ninja.exe)
 
 ## Repository Layout
 
-- [`coff_loader.cpp`](/C:/Users/wammu/source/repos/coff_loader/coff_loader.cpp): loader implementation
-- [`tests/fixtures/basic_return.c`](/C:/Users/wammu/source/repos/coff_loader/tests/fixtures/basic_return.c): minimal entry-point fixture
-- [`tests/fixtures/relocation_data.c`](/C:/Users/wammu/source/repos/coff_loader/tests/fixtures/relocation_data.c): relocation coverage fixture
-- [`tests/fixtures/import_kernel32.c`](/C:/Users/wammu/source/repos/coff_loader/tests/fixtures/import_kernel32.c): external import resolution fixture
-- [`tasks/whoami.c`](/C:/Users/wammu/source/repos/coff_loader/tasks/whoami.c): identity-oriented payload source used for the `whoami.obj` artifact
-- [`CMakeLists.txt`](/C:/Users/wammu/source/repos/coff_loader/CMakeLists.txt): build and test definitions
-- [`CMakePresets.json`](/C:/Users/wammu/source/repos/coff_loader/CMakePresets.json): Ninja/MSVC configure, build, and test presets
-- [`scripts/dev.ps1`](/C:/Users/wammu/source/repos/coff_loader/scripts/dev.ps1): helper that locates Build Tools, enters `VsDevCmd`, and runs the configured pipeline
+- [`zant.cpp`](zant.cpp): unified CLI entrypoint for `load` and `run`
+- [`loader/coff_loader.cpp`](loader/coff_loader.cpp): in-memory COFF object loader
+- [`runtime/runtime.cpp`](runtime/runtime.cpp): registration, heartbeat, polling, and result upload loop
+- [`tests/fixtures/basic_return.c`](tests/fixtures/basic_return.c): minimal entry-point fixture
+- [`tests/fixtures/relocation_data.c`](tests/fixtures/relocation_data.c): relocation coverage fixture
+- [`tests/fixtures/import_kernel32.c`](tests/fixtures/import_kernel32.c): import resolution fixture
+- [`tasks/whoami.c`](tasks/whoami.c): identity-oriented payload source used for `whoami.obj`
+- [`CMakeLists.txt`](CMakeLists.txt): build and test definitions
+- [`CMakePresets.json`](CMakePresets.json): Ninja/MSVC configure, build, and test presets
+- [`scripts/dev.ps1`](scripts/dev.ps1): helper that locates Build Tools, enters `VsDevCmd`, and runs the configured pipeline
 
 ## Recommended Workflow
 
@@ -52,6 +63,11 @@ If you are already inside a Visual Studio developer shell, you can use the prese
 "C:\Program Files\CMake\bin\ctest.exe" --preset msvc-debug
 ```
 
+The main build output is:
+
+- `out/build/<preset>/zant.exe`
+- `out/build/<preset>/payloads/whoami.obj`
+
 ## Test Coverage
 
 The current end-to-end tests verify:
@@ -61,16 +77,10 @@ The current end-to-end tests verify:
 - resolving an imported `kernel32.dll` symbol
 - resolving the Windows identity APIs needed by the `whoami` payload
 
-Each fixture is compiled into a raw `.obj`, then the test harness runs `coff_loader <fixture.obj>` and checks the process output.
-
-The build also emits:
-
-- `out/build/<preset>/payloads/whoami.obj`
-
-That object is intended for teamserver-side task delivery.
+Each fixture is compiled into a raw `.obj`, then the harness runs `zant load <fixture.obj>` and checks the process output.
 
 ## Notes
 
 - The presets assume `cl.exe` is provided by `VsDevCmd.bat`.
 - The presets point `CMAKE_MAKE_PROGRAM` at the repo-local Ninja binary.
-- The loader currently targets native-host COFF objects only. Build the fixtures for the same architecture as the loader.
+- The loader currently targets native-host COFF objects only. Build fixtures for the same architecture as `zant.exe`.

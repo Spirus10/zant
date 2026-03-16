@@ -68,7 +68,8 @@ function Ensure-Configured {
     )
 
     $binaryDir = Get-BinaryDir -PresetName $PresetName
-    if (-not (Test-Path $binaryDir)) {
+    $buildNinja = Join-Path $binaryDir "build.ninja"
+    if ((-not (Test-Path $binaryDir)) -or (-not (Test-Path $buildNinja))) {
         Invoke-InVsDevShell "--preset $PresetName"
     }
 }

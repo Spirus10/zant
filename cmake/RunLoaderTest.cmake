@@ -11,7 +11,7 @@ if(NOT DEFINED EXPECTED_STDOUT)
 endif()
 
 execute_process(
-    COMMAND "${LOADER}" "${OBJECT_FILE}"
+    COMMAND "${LOADER}" load "${OBJECT_FILE}"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE stdout
     ERROR_VARIABLE stderr

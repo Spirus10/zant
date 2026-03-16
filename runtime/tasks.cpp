@@ -1,3 +1,5 @@
+// Decodes queued task payloads and dispatches them to the COFF loader.
+
 #include "tasks.h"
 
 #include "../loader/coff_loader.h"
@@ -14,6 +16,7 @@ namespace zant::runtime {
 
 namespace {
 
+// Uses the Windows base64 helper so the runtime can stay CRT-lightweight.
 std::vector<std::uint8_t> base64_decode(const std::string& input) {
     DWORD size = 0;
     if (!CryptStringToBinaryA(input.c_str(),
@@ -42,6 +45,12 @@ std::vector<std::uint8_t> base64_decode(const std::string& input) {
 
 }  // namespace
 
+/**
+ * Executes one queued task envelope.
+ *
+ * @param task Queued task delivered by the teamserver.
+ * @return Success flag and textual result for the task.
+ */
 TaskExecutionResult execute_task(const TaskEnvelope& task) {
     if (task.task_type != "execute_coff") {
         return {false, "unsupported task type: " + task.task_type};

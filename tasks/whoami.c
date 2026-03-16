@@ -1,10 +1,21 @@
+/* Reports the current token identity, groups, privileges, and integrity level. */
+
 #include <windows.h>
 #include <sddl.h>
 
-#if defined(MALICE_RUNTIME_OUTPUT)
+#if defined(ZANT_RUNTIME_OUTPUT)
 __declspec(dllimport) void zant_set_output(const char* text);
 #endif
 
+/**
+ * Appends a UTF-8 string to the caller-owned output buffer.
+ *
+ * @param buffer Destination character buffer.
+ * @param capacity Total capacity of `buffer` in bytes.
+ * @param used In/out count of bytes currently written into `buffer`.
+ * @param text Null-terminated UTF-8 string to append.
+ * @return `TRUE` when the string fits and was appended successfully.
+ */
 static BOOL append_text(char* buffer, size_t capacity, size_t* used, const char* text) {
     size_t i = 0;
 
@@ -29,6 +40,15 @@ static BOOL append_crlf(char* buffer, size_t capacity, size_t* used) {
     return append_text(buffer, capacity, used, "\r\n");
 }
 
+/**
+ * Formats an unsigned decimal value without depending on the CRT.
+ *
+ * @param buffer Destination character buffer.
+ * @param capacity Total capacity of `buffer` in bytes.
+ * @param used In/out count of bytes currently written into `buffer`.
+ * @param value Unsigned integer value to append in decimal form.
+ * @return `TRUE` when the number fits and was appended successfully.
+ */
 static BOOL append_u32(char* buffer, size_t capacity, size_t* used, DWORD value) {
     char digits[16];
     size_t count = 0;
@@ -65,6 +85,17 @@ static BOOL append_domain_name(char* buffer, size_t capacity, size_t* used, cons
     return append_text(buffer, capacity, used, name);
 }
 
+/**
+ * Resolves a SID into a friendly account and domain name pair.
+ *
+ * @param sid Security identifier to resolve.
+ * @param name Output buffer for the account name.
+ * @param name_len Capacity of `name` in bytes.
+ * @param domain Output buffer for the account domain.
+ * @param domain_len Capacity of `domain` in bytes.
+ * @param use Output slot for the resolved SID type.
+ * @return `TRUE` when the SID resolved successfully.
+ */
 static BOOL lookup_sid_name(
     PSID sid,
     char* name,
@@ -111,6 +142,7 @@ static const char* sid_use_to_text(SID_NAME_USE use) {
     }
 }
 
+/* Reduces the raw group attribute flags to the most useful display label. */
 static const char* group_attributes_to_text(DWORD attributes) {
     if (attributes & SE_GROUP_INTEGRITY) {
         return "Integrity";
@@ -130,6 +162,7 @@ static const char* group_attributes_to_text(DWORD attributes) {
     return "-";
 }
 
+/* Maps integrity RIDs to the familiar Windows integrity level names. */
 static const char* integrity_level_to_text(DWORD rid) {
     if (rid >= SECURITY_MANDATORY_SYSTEM_RID) {
         return "System";
@@ -146,6 +179,15 @@ static const char* integrity_level_to_text(DWORD rid) {
     return "Untrusted";
 }
 
+/**
+ * Appends the primary user section for the current token report.
+ *
+ * @param token Access token being inspected.
+ * @param output Destination report buffer.
+ * @param capacity Total capacity of `output` in bytes.
+ * @param used In/out count of bytes currently written into `output`.
+ * @return `TRUE` when the section was rendered successfully.
+ */
 static BOOL append_user_section(HANDLE token, char* output, size_t capacity, size_t* used) {
     BYTE buffer[512];
     DWORD needed = 0;
@@ -187,6 +229,15 @@ static BOOL append_user_section(HANDLE token, char* output, size_t capacity, siz
     return TRUE;
 }
 
+/**
+ * Appends the group membership section for the current token report.
+ *
+ * @param token Access token being inspected.
+ * @param output Destination report buffer.
+ * @param capacity Total capacity of `output` in bytes.
+ * @param used In/out count of bytes currently written into `output`.
+ * @return `TRUE` when the section was rendered successfully.
+ */
 static BOOL append_groups_section(HANDLE token, char* output, size_t capacity, size_t* used) {
     DWORD needed = 0;
     TOKEN_GROUPS* groups = NULL;
@@ -254,6 +305,15 @@ static BOOL append_groups_section(HANDLE token, char* output, size_t capacity, s
     return TRUE;
 }
 
+/**
+ * Appends the privilege section for the current token report.
+ *
+ * @param token Access token being inspected.
+ * @param output Destination report buffer.
+ * @param capacity Total capacity of `output` in bytes.
+ * @param used In/out count of bytes currently written into `output`.
+ * @return `TRUE` when the section was rendered successfully.
+ */
 static BOOL append_privileges_section(HANDLE token, char* output, size_t capacity, size_t* used) {
     DWORD needed = 0;
     TOKEN_PRIVILEGES* privileges = NULL;
@@ -313,6 +373,15 @@ static BOOL append_privileges_section(HANDLE token, char* output, size_t capacit
     return TRUE;
 }
 
+/**
+ * Appends the integrity level section for the current token report.
+ *
+ * @param token Access token being inspected.
+ * @param output Destination report buffer.
+ * @param capacity Total capacity of `output` in bytes.
+ * @param used In/out count of bytes currently written into `output`.
+ * @return `TRUE` when the section was rendered successfully.
+ */
 static BOOL append_integrity_section(HANDLE token, char* output, size_t capacity, size_t* used) {
     DWORD needed = 0;
     TOKEN_MANDATORY_LABEL* label = NULL;
@@ -351,8 +420,13 @@ static BOOL append_integrity_section(HANDLE token, char* output, size_t capacity
     return TRUE;
 }
 
+/**
+ * Entry point invoked by the COFF loader when this task runs in-memory.
+ *
+ * @return Process-style exit code describing success or the failing section.
+ */
 int main(void) {
-#if defined(MALICE_RUNTIME_OUTPUT)
+#if defined(ZANT_RUNTIME_OUTPUT)
     HANDLE token = NULL;
     char* output = NULL;
     size_t used = 0;

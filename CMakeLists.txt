@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(coff_loader LANGUAGES C CXX)
+project(zant LANGUAGES C CXX)
 
 enable_testing()
 
@@ -14,12 +14,8 @@ add_library(coff_loader_core
     loader/coff_loader.cpp
 )
 
-add_executable(coff_loader
-    coff_loader.cpp
-)
-
-add_executable(coff_runtime
-    main.cpp
+add_executable(zant
+    zant.cpp
     runtime/config.cpp
     runtime/protocol.cpp
     runtime/transport.cpp
@@ -28,13 +24,11 @@ add_executable(coff_runtime
 )
 
 target_compile_definitions(coff_loader_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_definitions(coff_loader PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_definitions(coff_runtime PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(zant PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
-target_link_libraries(coff_loader PRIVATE coff_loader_core)
-target_link_libraries(coff_runtime PRIVATE coff_loader_core winhttp crypt32 rpcrt4)
+target_link_libraries(zant PRIVATE coff_loader_core winhttp crypt32 rpcrt4)
 
-foreach(target coff_loader_core coff_loader coff_runtime)
+foreach(target coff_loader_core zant)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /EHsc /permissive-)
     else()
@@ -62,7 +56,7 @@ function(add_coff_fixture name source expected_stdout)
         NAME "${name}"
         COMMAND
             "${CMAKE_COMMAND}"
-            -DLOADER=$<TARGET_FILE:coff_loader>
+            -DLOADER=$<TARGET_FILE:zant>
             -DOBJECT_FILE=${output_obj}
             -DEXPECTED_STDOUT=${expected_stdout}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunLoaderTest.cmake"
@@ -78,7 +72,7 @@ function(add_coff_payload name source)
     add_custom_command(
         OUTPUT "${output_obj}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${output_dir}"
-        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /Gs2147483647 /guard:cf- /sdl- /Zl /DMALICE_RUNTIME_OUTPUT=1 /Fo${output_obj_native} "${source_native}"
+        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /TC /GS- /Gs2147483647 /guard:cf- /sdl- /Zl /DZANT_RUNTIME_OUTPUT=1 /Fo${output_obj_native} "${source_native}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
         VERBATIM
     )
@@ -92,3 +86,13 @@ add_coff_fixture(fixture_import tests/fixtures/import_kernel32.c "Entry point re
 add_coff_fixture(fixture_whoami tasks/whoami.c "Entry point returned 91")
 
 add_coff_payload(whoami tasks/whoami.c)
+add_coff_payload(pwd tasks/pwd.c)
+add_coff_payload(ipconfig tasks/ipconfig.c)
+add_coff_payload(ps tasks/ps.c)
+add_coff_payload(net tasks/net.c)
+add_coff_payload(cd tasks/cd.c)
+add_coff_payload(download tasks/download.c)
+add_coff_payload(execute tasks/execute.c)
+add_coff_payload(kill tasks/kill.c)
+add_coff_payload(ls tasks/ls.c)
+add_coff_payload(upload tasks/upload.c)

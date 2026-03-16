@@ -19,14 +19,23 @@
 namespace {
 
 constexpr std::size_t kPageSize = 0x1000;
+// The loader exposes a very small output bridge: executed code can call
+// `zant_set_output`, which writes into the buffer for the current thread.
 thread_local std::string* g_active_output_buffer = nullptr;
+thread_local std::vector<std::string>* g_active_arg_list = nullptr;
 
+// Some toolchains emit stack probing helpers for large stack frames. The COFF
+// objects used here do not need the real CRT implementation, so a no-op stub is
+// enough to satisfy those references.
 extern "C" void zant_noop_chkstk() {}
 
+// Rounds `value` up to the next `alignment` boundary.
 std::size_t align_up(std::size_t value, std::size_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
 
+// COFF symbol names are either stored inline in the fixed-width short-name
+// field or indirectly through the string table.
 std::string read_symbol_name(const IMAGE_SYMBOL& symbol, const char* string_table, std::size_t string_table_size) {
     if (symbol.N.Name.Short != 0) {
         const char* start = reinterpret_cast<const char*>(symbol.N.ShortName);
@@ -42,6 +51,9 @@ std::string read_symbol_name(const IMAGE_SYMBOL& symbol, const char* string_tabl
     return std::string(start);
 }
 
+// Imported symbol names can carry decoration such as `__imp_`, leading `_`,
+// or stdcall suffixes like `@16`. The loader strips those variants before
+// calling `GetProcAddress`.
 std::string normalize_external_name(std::string name) {
     if (name.rfind("__imp_", 0) == 0) {
         name.erase(0, 6);
@@ -59,6 +71,8 @@ std::string normalize_external_name(std::string name) {
     return name;
 }
 
+// Handles pseudo-symbols that are expected to resolve inside the loader rather
+// than from an imported module.
 void* resolve_special_symbol(const std::string& symbol_name, std::uint8_t* image_base) {
     if (symbol_name == "__ImageBase" || symbol_name == "_ImageBase") {
         return image_base;
@@ -74,6 +88,8 @@ void* resolve_special_symbol(const std::string& symbol_name, std::uint8_t* image
     return nullptr;
 }
 
+// Converts COFF section characteristics into final page protection flags after
+// relocations and import fixups are complete.
 DWORD section_protection(const IMAGE_SECTION_HEADER& section) {
     const bool can_execute = (section.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
     const bool can_read = (section.Characteristics & IMAGE_SCN_MEM_READ) != 0;
@@ -100,11 +116,83 @@ DWORD section_protection(const IMAGE_SECTION_HEADER& section) {
     return PAGE_NOACCESS;
 }
 
+std::string ansi_to_utf8(const char* text) {
+    if (text == nullptr || *text == '\0') {
+        return {};
+    }
+
+    const int wide_needed = MultiByteToWideChar(CP_ACP, 0, text, -1, nullptr, 0);
+    if (wide_needed <= 0) {
+        return text;
+    }
+
+    std::wstring wide(static_cast<std::size_t>(wide_needed - 1), L'\0');
+    if (MultiByteToWideChar(CP_ACP, 0, text, -1, wide.data(), wide_needed) <= 0) {
+        return text;
+    }
+
+    const int utf8_needed = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (utf8_needed <= 0) {
+        return text;
+    }
+
+    std::string utf8(static_cast<std::size_t>(utf8_needed - 1), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, utf8.data(), utf8_needed, nullptr, nullptr) <= 0) {
+        return text;
+    }
+
+    return utf8;
+}
+
+std::vector<std::string> decode_args(const std::vector<std::uint8_t>& args) {
+    std::vector<std::string> decoded;
+    if (args.empty()) {
+        return decoded;
+    }
+
+    if (args.size() < sizeof(std::uint32_t)) {
+        throw std::runtime_error("argument blob is truncated");
+    }
+
+    std::size_t offset = 0;
+    const auto read_u32 = [&args, &offset]() -> std::uint32_t {
+        if (offset + sizeof(std::uint32_t) > args.size()) {
+            throw std::runtime_error("argument blob is truncated");
+        }
+
+        std::uint32_t value = 0;
+        std::memcpy(&value, args.data() + offset, sizeof(value));
+        offset += sizeof(value);
+        return value;
+    };
+
+    const auto argc = read_u32();
+    decoded.reserve(argc);
+    for (std::uint32_t i = 0; i < argc; ++i) {
+        const auto length = read_u32();
+        if (offset + length > args.size()) {
+            throw std::runtime_error("argument blob payload is truncated");
+        }
+
+        decoded.emplace_back(reinterpret_cast<const char*>(args.data() + offset), length);
+        offset += length;
+    }
+
+    if (offset != args.size()) {
+        throw std::runtime_error("argument blob has trailing bytes");
+    }
+
+    return decoded;
+}
+
+// Used as a fallback when no explicit entry symbol was requested.
 bool is_executable_section(const IMAGE_SECTION_HEADER& section) {
     return (section.Characteristics & IMAGE_SCN_CNT_CODE) != 0 ||
            (section.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
 }
 
+// Returns the width of the relocation patch field so the loader can validate
+// that the write stays inside the mapped section.
 std::size_t relocation_width(WORD type) {
 #if defined(_M_X64)
     switch (type) {
@@ -141,12 +229,15 @@ std::size_t relocation_width(WORD type) {
 #endif
 }
 
+// Tracks where each section lands inside the synthetic in-memory image.
 struct SectionLayout {
     IMAGE_SECTION_HEADER header{};
     std::size_t image_offset = 0;
     std::size_t mapped_size = 0;
 };
 
+// Preserves the raw COFF symbol together with its decoded name and whether the
+// entry is one of the auxiliary records attached to the preceding symbol.
 struct SymbolRecord {
     IMAGE_SYMBOL raw{};
     std::string name;
@@ -155,6 +246,15 @@ struct SymbolRecord {
 
 class CoffLoader {
 public:
+    /**
+     * Parses the structural metadata from a relocatable COFF buffer.
+     *
+     * Construction only validates and indexes metadata. The actual memory image
+     * is not created until `load()`.
+     *
+     * @param bytes Full contents of the COFF object file.
+     * @return None.
+     */
     explicit CoffLoader(std::vector<std::uint8_t> bytes) : coff_bytes_(std::move(bytes)) {
         if (coff_bytes_.size() < sizeof(IMAGE_FILE_HEADER)) {
             throw std::runtime_error("buffer is too small for IMAGE_FILE_HEADER");
@@ -166,6 +266,12 @@ public:
         parse_symbols();
     }
 
+    /**
+     * Releases the mapped image and any runtime unwind metadata registered for
+     * it.
+     *
+     * @return None.
+     */
     ~CoffLoader() {
 #if defined(_M_X64)
         if (unwind_table_ != nullptr) {
@@ -178,6 +284,24 @@ public:
         }
     }
 
+    /**
+     * Builds the executable in-memory image from the parsed COFF metadata.
+     *
+     * Layout overview:
+     * ```
+     * +----------------------+  image_base_
+     * | aligned section 0    |
+     * +----------------------+
+     * | aligned section 1    |
+     * +----------------------+
+     * | ...                  |
+     * +----------------------+
+     * | x64 import thunks    |  optional
+     * +----------------------+
+     * ```
+     *
+     * @return None.
+     */
     void load() {
         layout_sections();
         copy_sections();
@@ -187,6 +311,13 @@ public:
         protect_sections();
     }
 
+    /**
+     * Resolves the chosen entry symbol and transfers execution to it.
+     *
+     * @param requested_entrypoint Symbol name to invoke. An empty value selects
+     *                             a best-effort default symbol.
+     * @return The integer value returned by the entry symbol.
+     */
     int execute(std::string_view requested_entrypoint) {
         const auto entry = find_entry_point(requested_entrypoint);
         FlushInstructionCache(GetCurrentProcess(), image_base_, image_size_);
@@ -203,6 +334,7 @@ public:
     }
 
 private:
+    // Rejects malformed inputs before any memory mapping occurs.
     void validate_header() const {
 #if defined(_M_X64)
         constexpr WORD kExpectedMachine = IMAGE_FILE_MACHINE_AMD64;
@@ -229,6 +361,8 @@ private:
         }
     }
 
+    // Copies the section headers into a mutable layout table and computes each
+    // section's eventual mapped size.
     void parse_sections() {
         const auto section_headers_offset = sizeof(IMAGE_FILE_HEADER) + header_->SizeOfOptionalHeader;
         const auto needed_bytes =
@@ -251,6 +385,8 @@ private:
         }
     }
 
+    // Walks the COFF symbol table, decoding names and marking auxiliary symbol
+    // records so later passes can skip them.
     void parse_symbols() {
         if (header_->PointerToSymbolTable == 0 || header_->NumberOfSymbols == 0) {
             throw std::runtime_error("COFF object does not contain a symbol table");
@@ -289,6 +425,9 @@ private:
         }
     }
 
+    // Assigns each section a page-aligned slot in the synthetic image, then
+    // reserves one contiguous region large enough to hold the image and, on
+    // x64, any generated import thunks.
     void layout_sections() {
         std::size_t cursor = 0;
         for (auto& section : sections_) {
@@ -315,6 +454,8 @@ private:
         }
     }
 
+    // Materializes the raw section bytes into the reserved image. Zero fill is
+    // applied first so BSS-style tails naturally become zero-initialized.
     void copy_sections() const {
         for (const auto& section : sections_) {
             auto* destination = image_base_ + section.image_offset;
@@ -334,6 +475,7 @@ private:
         }
     }
 
+    // Resolves symbols that are defined inside the COFF object itself.
     void* resolve_defined_symbol(const IMAGE_SYMBOL& symbol) const {
         if (symbol.SectionNumber == IMAGE_SYM_ABSOLUTE) {
             return reinterpret_cast<void*>(static_cast<std::uintptr_t>(symbol.Value));
@@ -347,6 +489,18 @@ private:
         return image_base_ + section.image_offset + symbol.Value;
     }
 
+    // Resolves an undefined external symbol either to a loader-owned special
+    // symbol, a direct imported function address, or an import-address slot for
+    // `__imp_` references.
+    //
+    // Import model:
+    // ```
+    // external symbol
+    //      |
+    //      +-- "__imp_Foo" --> [pointer-sized slot] --> Foo()
+    //      |
+    //      +-- "Foo" ---------> direct code/data address
+    // ```
     void* resolve_import(const std::string& symbol_name) {
         if (void* special = resolve_special_symbol(symbol_name, image_base_); special != nullptr) {
             return special;
@@ -390,6 +544,7 @@ private:
             "kernel32.dll",
             "user32.dll",
             "advapi32.dll",
+            "crypt32.dll",
             "ntdll.dll",
             "msvcrt.dll",
             "ucrtbase.dll",
@@ -434,6 +589,7 @@ private:
         return resolved;
     }
 
+    // Produces the final address table used by relocation processing.
     void resolve_symbols() {
         resolved_symbols_.resize(symbols_.size(), nullptr);
 
@@ -470,6 +626,7 @@ private:
         }
     }
 
+    // Replays every relocation entry after all symbol addresses are known.
     void apply_relocations() {
         for (const auto& section : sections_) {
             if (section.header.PointerToRelocations == 0 || section.header.NumberOfRelocations == 0) {
@@ -515,6 +672,25 @@ private:
         }
     }
 
+    /**
+     * Applies one COFF relocation to the mapped image.
+     *
+     * Relocation patching conceptually looks like this:
+     * ```
+     * section bytes ----patch_address----> [ relocation field ]
+     *                                          |
+     *                                          +--> adjusted using symbol_address
+     * ```
+     *
+     * On x64, `REL32` relocations may require a generated thunk when the final
+     * target is too far away to encode in a signed 32-bit displacement.
+     *
+     * @param relocation Raw relocation record from the object file.
+     * @param symbol_index Index into `symbols_` and `resolved_symbols_`.
+     * @param patch_address Address of the relocation field inside the mapped image.
+     * @param symbol_address Fully resolved target address for the referenced symbol.
+     * @return None.
+     */
     void apply_relocation(
         const IMAGE_RELOCATION& relocation,
         std::size_t symbol_index,
@@ -610,6 +786,9 @@ private:
 #endif
     }
 
+    // Identifies which mapped section owns a resolved symbol address. SECREL
+    // relocations need this to convert image-relative addresses back into
+    // section-relative offsets.
     const SectionLayout* find_symbol_section(const std::uint8_t* symbol_address) const {
         for (const auto& section : sections_) {
             const auto* start = image_base_ + section.image_offset;
@@ -622,6 +801,8 @@ private:
         return nullptr;
     }
 
+    // Registers x64 unwind metadata from `.pdata` so exceptions and stack
+    // unwinding can traverse code emitted from the mapped object.
     void register_unwind_info() {
 #if defined(_M_X64)
         const auto it = std::find_if(sections_.begin(), sections_.end(), [](const SectionLayout& section) {
@@ -649,6 +830,7 @@ private:
 #endif
     }
 
+    // Tightens page protections after all writable fixups are complete.
     void protect_sections() const {
         for (const auto& section : sections_) {
             DWORD old_protect = 0;
@@ -674,6 +856,20 @@ private:
     }
 
 #if defined(_M_X64)
+    /**
+     * Returns a tiny absolute-jump thunk for an out-of-range x64 `REL32`
+     * relocation target, creating it on first use.
+     *
+     * Thunk layout:
+     * ```
+     * 48 B8 <imm64>    mov rax, target
+     * FF E0            jmp rax
+     * ```
+     *
+     * @param symbol_index Symbol whose relocation needs the thunk.
+     * @param target Final resolved target address.
+     * @return Address of the reusable thunk inside the loader's thunk page.
+     */
     const std::uint8_t* get_or_create_rel32_thunk(std::size_t symbol_index, const std::uint8_t* target) {
         const auto& symbol = symbols_[symbol_index];
         const auto thunk_key = symbol.name;
@@ -700,6 +896,17 @@ private:
     }
 #endif
 
+    /**
+     * Chooses the symbol to invoke as the entry point.
+     *
+     * Selection order:
+     * 1. Exact match for `requested_entrypoint`, if supplied.
+     * 2. Common conventional names such as `main` or `go`.
+     * 3. First resolved symbol that lives in an executable section.
+     *
+     * @param requested_entrypoint Optional explicit symbol name.
+     * @return The callable address of the selected entry symbol.
+     */
     void* find_entry_point(std::string_view requested_entrypoint) const {
         if (!requested_entrypoint.empty()) {
             for (std::size_t i = 0; i < symbols_.size(); ++i) {
@@ -772,14 +979,50 @@ private:
 
 }  // namespace
 
+// Exported callback used by in-memory COFF code to report a single text result
+// back to the host thread.
 extern "C" __declspec(dllexport) void zant_set_output(const char* text) {
     if (g_active_output_buffer != nullptr) {
-        *g_active_output_buffer = text != nullptr ? text : "";
+        *g_active_output_buffer = ansi_to_utf8(text);
     }
+}
+
+extern "C" __declspec(dllexport) DWORD zant_argc(void) {
+    return g_active_arg_list != nullptr ? static_cast<DWORD>(g_active_arg_list->size()) : 0;
+}
+
+extern "C" __declspec(dllexport) DWORD zant_arg_len(DWORD index) {
+    if (g_active_arg_list == nullptr || index >= g_active_arg_list->size()) {
+        return 0;
+    }
+
+    return static_cast<DWORD>((*g_active_arg_list)[index].size());
+}
+
+extern "C" __declspec(dllexport) DWORD zant_copy_arg(DWORD index, char* buffer, DWORD capacity) {
+    const auto required = zant_arg_len(index);
+    if (required == 0 || buffer == nullptr || capacity == 0) {
+        return 0;
+    }
+
+    if (capacity <= required) {
+        return 0;
+    }
+
+    const auto& value = (*g_active_arg_list)[index];
+    std::memcpy(buffer, value.data(), value.size());
+    buffer[value.size()] = '\0';
+    return required;
 }
 
 namespace zant {
 
+/**
+ * Reads a COFF object file into memory.
+ *
+ * @param path Null-terminated filesystem path to the object file.
+ * @return The entire file payload as a byte vector.
+ */
 std::vector<std::uint8_t> load_file_bytes(const char* path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
@@ -797,12 +1040,20 @@ std::vector<std::uint8_t> load_file_bytes(const char* path) {
     return bytes;
 }
 
+/**
+ * Loads a relocatable COFF object, executes one entry symbol, and captures the
+ * result.
+ *
+ * @param object_bytes Raw bytes of the relocatable COFF object.
+ * @param entrypoint Symbol name to execute, or empty for automatic selection.
+ * @param args Serialized task argument blob available to the loaded object via
+ *             the exported `zant_arg*` helpers.
+ * @return A success or failure record describing the execution attempt.
+ */
 ExecuteCoffResult execute_coff_object(
     const std::vector<std::uint8_t>& object_bytes,
     std::string_view entrypoint,
     const std::vector<std::uint8_t>& args) {
-    (void)args;
-
     ExecuteCoffResult result{};
 
     try {
@@ -810,15 +1061,19 @@ ExecuteCoffResult execute_coff_object(
         loader.load();
 
         std::string output_buffer;
+        auto active_args = decode_args(args);
         g_active_output_buffer = &output_buffer;
+        g_active_arg_list = &active_args;
         result.exit_code = loader.execute(entrypoint);
         g_active_output_buffer = nullptr;
+        g_active_arg_list = nullptr;
 
         result.success = true;
         result.output_text = std::move(output_buffer);
         return result;
     } catch (const std::exception& ex) {
         g_active_output_buffer = nullptr;
+        g_active_arg_list = nullptr;
         result.success = false;
         result.error_message = ex.what();
         return result;

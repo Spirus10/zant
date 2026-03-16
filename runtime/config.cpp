@@ -1,3 +1,5 @@
+// Parses the implant runtime command line into a validated configuration.
+
 #include "config.h"
 
 #include <stdexcept>
@@ -9,16 +11,18 @@ namespace zant::runtime {
 
 namespace {
 
+// Chooses the default persistent client identifier location under ProgramData.
 std::string default_clientid_path() {
     char buffer[MAX_PATH] = {0};
     const auto len = GetEnvironmentVariableA("ProgramData", buffer, static_cast<DWORD>(std::size(buffer)));
     if (len > 0 && len < std::size(buffer)) {
-        return std::string(buffer, len) + "\\zant\\coff_loader\\clientid.txt";
+        return std::string(buffer, len) + "\\zant\\clientid.txt";
     }
 
     return "clientid.txt";
 }
 
+// Reuses `std::stoi` while enforcing the positive-only semantics of the timing flags.
 int parse_positive_int(const std::string& value, const char* name) {
     const auto parsed = std::stoi(value);
     if (parsed <= 0) {
@@ -29,6 +33,13 @@ int parse_positive_int(const std::string& value, const char* name) {
 
 }  // namespace
 
+/**
+ * Parses all supported runtime command-line switches.
+ *
+ * @param argc Argument count passed to `main`.
+ * @param argv Argument vector passed to `main`.
+ * @return Populated runtime configuration.
+ */
 Config parse_config(int argc, char** argv) {
     Config config{};
     config.clientid_path = default_clientid_path();

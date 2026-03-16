@@ -1,3 +1,5 @@
+// Builds and parses the lightweight JSON-based wire format used by the implant runtime.
+
 #include "protocol.h"
 
 #include <cctype>
@@ -7,6 +9,7 @@ namespace zant::runtime {
 
 namespace {
 
+// Escapes the minimal JSON string subset emitted by this runtime.
 std::string json_escape(std::string_view value) {
     std::string out;
     out.reserve(value.size() + 8);
@@ -35,6 +38,7 @@ std::string json_escape(std::string_view value) {
     return out;
 }
 
+// Unescapes the same limited JSON subset that `json_escape` produces.
 std::string json_unescape(std::string_view value) {
     std::string out;
     out.reserve(value.size());
@@ -71,6 +75,7 @@ std::string json_unescape(std::string_view value) {
     return out;
 }
 
+// Skips insignificant whitespace while hand-parsing JSON.
 std::size_t skip_ws(const std::string& json, std::size_t pos) {
     while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos])) != 0) {
         ++pos;
@@ -78,6 +83,7 @@ std::size_t skip_ws(const std::string& json, std::size_t pos) {
     return pos;
 }
 
+// Parses one quoted JSON string and advances the caller-owned cursor.
 std::string parse_json_string(const std::string& json, std::size_t* cursor) {
     std::size_t pos = skip_ws(json, *cursor);
     if (pos >= json.size() || json[pos] != '"') {
@@ -106,6 +112,7 @@ std::string parse_json_string(const std::string& json, std::size_t* cursor) {
     throw std::runtime_error("unterminated JSON string");
 }
 
+// Locates a field name and returns the position of its value.
 std::size_t find_key(const std::string& json, std::string_view key, std::size_t start = 0) {
     const std::string needle = "\"" + std::string(key) + "\"";
     auto pos = json.find(needle, start);
@@ -134,6 +141,7 @@ int extract_int_field(const std::string& json, std::string_view key, std::size_t
     return std::stoi(json.substr(pos, end - pos));
 }
 
+// Extracts the task object array from the fetch-task response payload.
 std::vector<std::string> extract_object_array(const std::string& json, std::string_view key) {
     auto pos = find_key(json, key);
     if (pos >= json.size() || json[pos] != '[') {
@@ -183,6 +191,7 @@ std::vector<std::string> extract_object_array(const std::string& json, std::stri
     return objects;
 }
 
+// Decodes one task object from the server response body.
 TaskEnvelope parse_task_object(const std::string& json) {
     TaskEnvelope task{};
     task.task_id = extract_string_field(json, "task_id");
@@ -196,6 +205,7 @@ TaskEnvelope parse_task_object(const std::string& json) {
     return task;
 }
 
+// Wraps the JSON payload with the runtime's opcode-prefixed outer envelope.
 std::vector<std::uint8_t> build_packet(PacketOpcode opcode, const std::string& clientid, const std::string& payload_json) {
     const std::string outer =
         "{\"clientid\":\"" + json_escape(clientid) +
@@ -210,6 +220,13 @@ std::vector<std::uint8_t> build_packet(PacketOpcode opcode, const std::string& c
 
 }  // namespace
 
+/**
+ * Serializes a registration payload into an opcode-prefixed packet.
+ *
+ * @param clientid Runtime identifier stored in the outer packet envelope.
+ * @param payload Registration payload to serialize into JSON.
+ * @return Opcode-prefixed packet bytes ready for transport.
+ */
 std::vector<std::uint8_t> build_register_packet(const std::string& clientid, const RegisterPayload& payload) {
     const std::string inner =
         "{\"implant_type\":\"" + json_escape(payload.implant_type) +
@@ -223,6 +240,13 @@ std::vector<std::uint8_t> build_register_packet(const std::string& clientid, con
     return build_packet(PacketOpcode::Register, clientid, inner);
 }
 
+/**
+ * Serializes a heartbeat payload into an opcode-prefixed packet.
+ *
+ * @param clientid Runtime identifier stored in the outer packet envelope.
+ * @param payload Heartbeat payload to serialize into JSON.
+ * @return Opcode-prefixed packet bytes ready for transport.
+ */
 std::vector<std::uint8_t> build_heartbeat_packet(const std::string& clientid, const HeartbeatPayload& payload) {
     const std::string inner =
         "{\"sequence\":" + std::to_string(payload.sequence) +
@@ -230,11 +254,25 @@ std::vector<std::uint8_t> build_heartbeat_packet(const std::string& clientid, co
     return build_packet(PacketOpcode::Heartbeat, clientid, inner);
 }
 
+/**
+ * Serializes a fetch-task payload into an opcode-prefixed packet.
+ *
+ * @param clientid Runtime identifier stored in the outer packet envelope.
+ * @param payload Fetch request describing how many tasks are wanted.
+ * @return Opcode-prefixed packet bytes ready for transport.
+ */
 std::vector<std::uint8_t> build_fetch_task_packet(const std::string& clientid, const FetchTaskRequest& payload) {
     const std::string inner = "{\"want\":" + std::to_string(payload.want) + "}";
     return build_packet(PacketOpcode::FetchTask, clientid, inner);
 }
 
+/**
+ * Serializes a task-result payload into an opcode-prefixed packet.
+ *
+ * @param clientid Runtime identifier stored in the outer packet envelope.
+ * @param payload Task result payload to serialize into JSON.
+ * @return Opcode-prefixed packet bytes ready for transport.
+ */
 std::vector<std::uint8_t> build_task_result_packet(const std::string& clientid, const TaskResultPayload& payload) {
     const std::string inner =
         "{\"task_id\":\"" + json_escape(payload.task_id) +
@@ -244,6 +282,12 @@ std::vector<std::uint8_t> build_task_result_packet(const std::string& clientid, 
     return build_packet(PacketOpcode::TaskResult, clientid, inner);
 }
 
+/**
+ * Parses the common outer packet envelope.
+ *
+ * @param packet_bytes Opcode-prefixed bytes received from the transport layer.
+ * @return Parsed outer packet fields and decoded JSON payload string.
+ */
 ParsedPacket parse_packet(const std::vector<std::uint8_t>& packet_bytes) {
     if (packet_bytes.empty()) {
         throw std::runtime_error("packet buffer is empty");
@@ -257,6 +301,33 @@ ParsedPacket parse_packet(const std::vector<std::uint8_t>& packet_bytes) {
     return packet;
 }
 
+/**
+ * Parses a register response packet and validates the success payload.
+ *
+ * @param packet_bytes Opcode-prefixed register response bytes from the teamserver.
+ * @return Parsed register response containing the assigned client identifier.
+ */
+RegisterResponse parse_register_response(const std::vector<std::uint8_t>& packet_bytes) {
+    const auto packet = parse_packet(packet_bytes);
+    if (packet.opcode != PacketOpcode::Register) {
+        throw std::runtime_error("unexpected opcode in register response");
+    }
+
+    if (extract_string_field(packet.data_json, "status") != "ok") {
+        throw std::runtime_error("registration was not accepted");
+    }
+
+    RegisterResponse response{};
+    response.clientid = extract_string_field(packet.data_json, "clientid");
+    return response;
+}
+
+/**
+ * Parses a fetch-task response and extracts queued tasks.
+ *
+ * @param packet_bytes Opcode-prefixed fetch-task response bytes from the teamserver.
+ * @return Parsed fetch-task response containing zero or more task envelopes.
+ */
 FetchTaskResponse parse_fetch_task_response(const std::vector<std::uint8_t>& packet_bytes) {
     const auto packet = parse_packet(packet_bytes);
     if (packet.opcode != PacketOpcode::FetchTask) {
