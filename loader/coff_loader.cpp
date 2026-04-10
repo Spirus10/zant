@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -973,8 +972,8 @@ private:
     std::size_t import_thunk_offset_ = 0;
     std::size_t import_thunk_capacity_ = 0;
     std::size_t import_thunk_used_ = 0;
-#endif
     PRUNTIME_FUNCTION unwind_table_ = nullptr;
+#endif
 };
 
 }  // namespace

@@ -132,15 +132,6 @@ std::string extract_string_field(const std::string& json, std::string_view key, 
     return parse_json_string(json, &pos);
 }
 
-int extract_int_field(const std::string& json, std::string_view key, std::size_t start = 0) {
-    auto pos = find_key(json, key, start);
-    const auto end = json.find_first_of(",}", pos);
-    if (end == std::string::npos) {
-        throw std::runtime_error("unterminated JSON number");
-    }
-    return std::stoi(json.substr(pos, end - pos));
-}
-
 // Extracts the task object array from the fetch-task response payload.
 std::vector<std::string> extract_object_array(const std::string& json, std::string_view key) {
     auto pos = find_key(json, key);
